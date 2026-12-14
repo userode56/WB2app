@@ -1,0 +1,76 @@
+# Положи в репозиторий как .github/workflows/build.yml
+# В репозитории должен лежать ровно ОДИН zip (любое имя). Workflow сам его находит, распаковывает
+# и собирает приложение под часы (.wp2app). Готовый файл: Actions -> запуск -> Artifacts.
+name: Build watch app
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: "Какие приложения собрать (через пробел). Пусто = casino"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: unzip
+        name: Find the only zip and unpack it
+        run: |
+          set -euo pipefail
+          mapfile -t zips < <(find . -type f -iname '*.zip' -not -path './.git/*' -not -path './work/*')
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "Нужен ровно один zip в репозитории, найдено: ${#zips[@]}"
+            printf '%s\n' "${zips[@]}"
+            exit 1
+          fi
+          echo "Zip: ${zips[0]}"
+          mkdir -p work
+          unzip -q -o "${zips[0]}" -d work
+          store=$(find work -type f -path '*/scripts/store' -not -path '*/__MACOSX/*' | head -n1)
+          if [ -z "$store" ]; then echo "В zip нет scripts/store"; exit 1; fi
+          root=$(dirname "$(dirname "$store")")
+          echo "Project root: $root"
+          echo "root=$root" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabi
+          components: llvm-tools
+
+      - name: Put resvg on PATH
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/resvg.tar.gz" \
+            https://github.com/linebender/resvg/releases/download/v0.49.0/resvg-linux-x86_64.tar.gz
+          echo "216637e75e909e53e3098b0875cd5f7da2fdc8b4359771b4a29b539afff9d3f5  $RUNNER_TEMP/resvg.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/resvg.tar.gz" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+
+      - name: Build .wp2app
+        working-directory: ${{ steps.unzip.outputs.root }}
+        env:
+          INPUT_APPS: ${{ inputs.apps }}
+        run: |
+          set -euo pipefail
+          apps="${INPUT_APPS:-casino}"
+          make build APP="$apps"
+          ls -la target/*.wp2app
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: watch-apps
+          path: |
+            ${{ steps.unzip.outputs.root }}/target/*.wp2app
+            ${{ steps.unzip.outputs.root }}/target/*-icon.png
+          if-no-files-found: error
