@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       apps:
-        description: "Какие приложения собрать (через пробел). Пусто = casino"
+        description: "Какие приложения собрать (через пробел). Пусто = wrist-doom"
         default: ""
 
 permissions:
@@ -63,7 +63,7 @@ jobs:
           INPUT_APPS: ${{ inputs.apps }}
         run: |
           set -euo pipefail
-          apps="${INPUT_APPS:-casino}"
+          apps="${INPUT_APPS:-wrist-doom}"
           make build APP="$apps"
           ls -la target/*.wp2app
 
