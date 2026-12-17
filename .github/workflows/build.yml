@@ -1,15 +1,12 @@
-# Положи в репозиторий как .github/workflows/build.yml
-# В репозитории должен лежать ровно ОДИН zip (любое имя). Workflow сам его находит, распаковывает
-# и собирает приложение под часы (.wp2app). Готовый файл: Actions -> запуск -> Artifacts.
-name: Build watch app
+# Universal watch-app build: put ONE zip in the repo (a whole apps repo, or just one app), run this.
+# It unpacks the zip, finds every app in apps/*/store.toml, builds each, and uploads all .wp2app files.
+# Save as .github/workflows/build.yml (replace your old build YAML).
+name: build
 
 on:
-  push:
   workflow_dispatch:
-    inputs:
-      apps:
-        description: "Какие приложения собрать (через пробел). Пусто = wrist-doom"
-        default: ""
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -20,24 +17,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - id: unzip
-        name: Find the only zip and unpack it
+      - name: Find the only zip and unpack it
         run: |
           set -euo pipefail
-          mapfile -t zips < <(find . -type f -iname '*.zip' -not -path './.git/*' -not -path './work/*')
-          if [ "${#zips[@]}" -ne 1 ]; then
-            echo "Нужен ровно один zip в репозитории, найдено: ${#zips[@]}"
-            printf '%s\n' "${zips[@]}"
-            exit 1
+          zips=$(find . -maxdepth 2 -name '*.zip' -not -path './.git/*' -not -path './.sdk/*')
+          n=$(printf '%s' "$zips" | grep -c . || true)
+          if [ "$n" -eq 1 ]; then
+            tmp=$(mktemp -d)
+            unzip -q "$zips" -d "$tmp"
+            one=$(ls -A "$tmp")
+            if [ "$(printf '%s\n' "$one" | wc -l)" -eq 1 ] && [ -d "$tmp/$one" ]; then src="$tmp/$one"; else src="$tmp"; fi
+            cp -a "$src"/. .
+            echo "Unpacked $zips"
+          elif [ "$n" -gt 1 ]; then
+            echo "More than one zip found, keep only one:"; echo "$zips"; exit 1
+          else
+            echo "No zip found, building what is in the repo"
           fi
-          echo "Zip: ${zips[0]}"
-          mkdir -p work
-          unzip -q -o "${zips[0]}" -d work
-          store=$(find work -type f -path '*/scripts/store' -not -path '*/__MACOSX/*' | head -n1)
-          if [ -z "$store" ]; then echo "В zip нет scripts/store"; exit 1; fi
-          root=$(dirname "$(dirname "$store")")
-          echo "Project root: $root"
-          echo "root=$root" >> "$GITHUB_OUTPUT"
+          test -f Makefile && test -d apps || { echo "No Makefile/apps after unpacking"; exit 1; }
+          apps=$(ls apps/*/store.toml | cut -d/ -f2 | tr '\n' ' ')
+          echo "Apps: $apps"
+          echo "APPS=$apps" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -54,23 +54,18 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - uses: astral-sh/setup-uv@v10.3.3
-        with:
-          enable-cache: true
 
       - name: Build .wp2app
-        working-directory: ${{ steps.unzip.outputs.root }}
-        env:
-          INPUT_APPS: ${{ inputs.apps }}
         run: |
           set -euo pipefail
-          apps="${INPUT_APPS:-wrist-doom}"
-          make build APP="$apps"
+          for a in $APPS; do
+            echo "::group::$a"
+            make build APP="$a"
+            echo "::endgroup::"
+          done
           ls -la target/*.wp2app
 
       - uses: actions/upload-artifact@v7
         with:
-          name: watch-apps
-          path: |
-            ${{ steps.unzip.outputs.root }}/target/*.wp2app
-            ${{ steps.unzip.outputs.root }}/target/*-icon.png
-          if-no-files-found: error
+          name: wp2app
+          path: target/*.wp2app
